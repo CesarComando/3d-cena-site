@@ -103,5 +103,5 @@ const Catalog=(()=>{
       return record(item,s,uid(),new Date(row[1]).toISOString());
     });
   }
-  return {uid,record,validate,templates,template,csv,fromCSV};
+  return {uid,record,validate,templates,template,csv,fromCSV,example};
 })();

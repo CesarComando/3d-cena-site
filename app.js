@@ -1,6 +1,7 @@
 'use strict';
 const key='3d-cena-v1';
 let data,settings,item,editing='',tab='calc',installPrompt,timer,expanded=false;
+let beforePaste;
 const copy=structuredClone;
 const symbol=()=>currency(settings.currency);
 function toast(message){
@@ -39,8 +40,10 @@ function calculator(){
   const unit=t('ч','h'),minutes=t('мин','min');
   const printers=settings.printers.map(p=>option(p.id,p.name,item.printer)).join('')+option('+',t('+ Добавить принтер','+ Pievienot printeri'));
   return `<div class="row title"><h1>${t('Расчёт стоимости','Izmaksu aprēķins')}</h1>
-    <div class="actions">${btn('bambu',t('Загрузить файл из Bambu Studio','Ielādēt failu no Bambu Studio'),'up','upload')}
+    <div class="actions entry">${btn('paste',t('Вставить','Ielīmēt')+' <kbd>Ctrl+V</kbd>','paste','paste')}
+      ${btn('bambu',t('Файл Bambu Studio','Bambu Studio fails'),'up','upload')}
       ${btn('save',editing?t('Сохранить изменения','Saglabāt izmaiņas'):t('Сохранить изделие','Saglabāt izstrādājumu'),'save','primary')}</div></div>
+    ${beforePaste?`<div class="row pasteNote" role="status"><span>${t('Данные вставлены. Проверьте пластик, количество и смены цвета.','Dati ielīmēti. Pārbaudiet materiālu, skaitu un krāsu maiņas.')}</span>${btn('undoPaste',t('Отменить','Atsaukt'),'reset','plain')}</div>`:''}
     <div class="columns"><section class="panel parameters">
       ${heading('cube',t('Параметры печати','Drukas parametri'),btn('reset',editing?t('Новое изделие','Jauns izstrādājums'):t('Сбросить','Atiestatīt'),editing?'plus':'reset','plain muted'))}
       <div class="inputs">
@@ -223,6 +226,7 @@ $('main').onchange=e=>{
   }else{o[k]=el.value;update()}
 };
 function start(next,id=''){
+  beforePaste=null;
   item=next;
   editing=id;
   expanded=!!(next.pack||next.labor||next.rate);
@@ -245,25 +249,105 @@ function choose(accept,callback){
   };
   input.click();
 }
-async function loadPlate(file,entry){
+async function loadPlate(file,entry,pasted){
   toast(t('Читаю файл…','Nolasa failu…'));
   const {colors,...values}=await Bambu.read(entry);
-  const mapped=colors.map(({type,...c})=>({...c,id:settings.spools.find(p=>p.type.toUpperCase()===type.toUpperCase())?.id||item.colors[0].id}));
+  const mapped=mapColors(colors);
   const next={...item,...values,name:file.name.replace(/(?:\.gcode)?\.3mf$|\.gcode$/i,'').slice(0,250),
     colors:mapped,included:true,custom:{},count:1};
   Model.validateItem(next,settings);
+  if(pasted)return insertValues(next,'');
   start(next);
   toast(t('Файл загружен. Проверьте пластик и число штук на столе.','Fails ielādēts. Pārbaudiet materiālu un vienību skaitu.'));
 }
-async function importBambu(file){
+async function importBambu(file,pasted=false){
   const list=await Bambu.plates(file);
-  if(list.length===1)return loadPlate(file,list[0]);
+  if(list.length===1)return loadPlate(file,list[0],pasted);
   modal(t('Выберите стол','Izvēlieties platformu'),list.map((p,i)=>btn('plate',escapeHTML(p.name),'layers','',i)).join(''));
   $('modal').querySelectorAll('[data-action="plate"]').forEach((el,i)=>el.onclick=()=>{
     $('modal').close();
-    loadPlate(file,list[i]).catch(report);
+    loadPlate(file,list[i],pasted).catch(report);
   });
 }
+function mapColors(colors){
+  return colors.map(({type,...c},i)=>{
+    const current=item.colors[i]||item.colors[0];
+    const match=type&&settings.spools.find(p=>p.type.toUpperCase()===type.toUpperCase());
+    const selected=settings.spools.find(p=>p.id===current.id);
+    const id=match&&match.type.toUpperCase()!==selected.type.toUpperCase()?match.id:current.id;
+    return {...c,id};
+  });
+}
+function insertValues(next,id){
+  if($('modal').open)$('modal').close();
+  clearTimeout(timer);
+  $('toast').hidden=true;
+  beforePaste={item,editing};
+  item=next;
+  editing=id;
+  expanded=document.querySelector('details').open;
+  render();
+  window.scrollTo(0,0);
+}
+function pasteText(raw){
+  const cells=raw.trim().split(/[;\t]/);
+  if(cells.length===19&&/^W\d+-\d+$/.test(cells[0])){
+    const example=Catalog.example(cells);
+    Model.validateItem(example,settings);
+    return insertValues(example,'');
+  }
+  const header=/^;\s*(?:total )?filament (?:weight|used)\s*\[g\]/im.test(raw);
+  const parsed=header?Bambu.parse(raw,(raw.match(/^T\d{1,2}\b/gm)||[]).length):PrintPaste.parse(raw);
+  const next={...item,count:1,changes:0,...parsed,colors:mapColors(parsed.colors),included:header||!!parsed.included};
+  // An unnamed draft can still be priced and named later.
+  Model.validateItem({...next,name:next.name.trim()||'…'},settings);
+  insertValues(next,editing);
+}
+function pasteDialog(){
+  const title=t('Вставить данные','Ielīmēt datus');
+  modal(title,`<p class="hint">${t('Вставьте текст с весом и временем или скопированный файл Bambu. Поля можно исправить вручную.','Ielīmējiet tekstu ar svaru un laiku vai kopētu Bambu failu. Laukus var labot manuāli.')}</p>
+    <textarea id="pasteBox" rows="4" aria-label="${title}" placeholder="${t('Брелок 193 г, 10 ч 44 мин, 12 шт, 21 смена','Piekariņš 193 g, 10 h 44 min, 12 gab., 21 maiņa')}"></textarea>
+    ${btn('applyPaste',t('Заполнить поля','Aizpildīt laukus'),'check','primary')}`);
+  $('pasteBox').focus();
+}
+async function pasteButton(){
+  // Only an explicit click may request clipboard access. Native paste needs no permission.
+  let text;
+  try{text=await navigator.clipboard?.readText()}catch{/* Focus the manual paste target below. */}
+  if(tab!=='calc'||$('modal').open)return;
+  if(text){
+    try{pasteText(text);return}catch(error){
+      pasteDialog();report(error);return;
+    }
+  }
+  pasteDialog();
+}
+document.addEventListener('paste',event=>{
+  if(tab!=='calc'||!item||!event.clipboardData)return;
+  const dialog=$('modal').open;
+  if(dialog&&!$('pasteBox'))return;
+  const files=event.clipboardData.files;
+  const text=event.clipboardData.getData('text/plain');
+  // Excel can attach an image of the range alongside the tab-separated text.
+  if(files.length&&(!text.trim()||/[.](gcode|3mf)$/i.test(files[0].name))){
+    event.preventDefault();
+    if(files.length!==1||!/[.](gcode|3mf)$/i.test(files[0].name))return report(Error('pasteFile'));
+    if(dialog)$('modal').close();
+    importBambu(files[0],true).catch(report);
+    return;
+  }
+  if(!text.trim())return;
+  const field=event.target.closest('input,textarea');
+  if(field&&!dialog&&/^[\d.,\s]+$/.test(text)&&!text.includes('\t'))return;
+  try{
+    pasteText(text);
+    event.preventDefault();
+  }catch(error){
+    if(field&&!dialog&&!/[\n\t]/.test(text.trim()))return;
+    if(!dialog)event.preventDefault();
+    report(error);
+  }
+});
 function apply(){
   const s={...settings,lang:$('language').value,currency:$('currency').value};
   for(const k of ['tariff','reject','waste','delay'])s[k]=numeric($(k));
@@ -285,7 +369,7 @@ async function action(a,v){
       Model.check(!$('main').querySelector('[aria-invalid=true]'));
       const r=Catalog.record(item,settings,editing||undefined);
       persist({...data,items:[r,...data.items.filter(x=>x.id!==editing)]});
-      editing=r.id;render();toast(t('Изделие сохранено','Izstrādājums saglabāts'));break;
+      editing=r.id;beforePaste=null;render();toast(t('Изделие сохранено','Izstrādājums saglabāts'));break;
     }
     case 'open':start(copy(saved().item),v);break;
     case 'copy':{
@@ -299,6 +383,7 @@ async function action(a,v){
       if(confirm(t('Удалить изделие','Dzēst izstrādājumu')+' «'+saved().item.name+'»?')){
         persist({...data,items:data.items.filter(r=>r.id!==v)});
         if(editing===v)editing='';
+        beforePaste=null;
         render();
       }break;
     case 'edit':edit(...v.split(':'));break;
@@ -325,10 +410,15 @@ async function action(a,v){
       choose('.json',async file=>{
         const next=Catalog.validate(JSON.parse(await file.text()));
         if(confirm(t('Заменить текущие изделия и настройки из копии','Aizstāt izstrādājumus un iestatījumus no kopijas')+' ('+next.items.length+')?')){
-          persist(next);editing='';item=Model.blank();navigate('folder');
+          persist(next);editing='';beforePaste=null;item=Model.blank();navigate('folder');
         }
       });break;
     case 'bambu':choose('.3mf,.gcode',importBambu);break;
+    case 'paste':await pasteButton();break;
+    case 'applyPaste':pasteText($('pasteBox').value);break;
+    case 'undoPaste':
+      if(beforePaste)start(beforePaste.item,beforePaste.editing);
+      break;
     case 'install':
       if(installPrompt){await installPrompt.prompt();installPrompt=null}
       else modal(t('Установить 3D Цена','Instalēt 3D Cena'),'<p>'+(location.protocol==='file:'?
