@@ -71,6 +71,8 @@ const Model = (() => {
     check(s.printers.some(p=>p.id==='a1')&&['pla','petg','plus'].every(id=>s.spools.some(p=>p.id===id)));
   }
   function validateItem(i,s) {
+    if(i.photo!==undefined)check(typeof i.photo==='string'&&i.photo.length<=64000&&
+      /^data:image\/(?:jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(i.photo));
     check(typeof i.name==='string'&&i.name.trim()&&i.name.length<=250&&s.printers.some(p=>p.id===i.printer));
     check(Array.isArray(i.colors)&&i.colors.length>=1&&i.colors.length<=4);
     for(const c of i.colors) check(validNumber(c.g)&&s.spools.some(p=>p.id===c.id)&&

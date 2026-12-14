@@ -1,8 +1,7 @@
 'use strict';
 const Bambu=(()=>{
-  // Read only ZIP directory and the selected G-code, leaving meshes and previews untouched.
-  async function plates(file) {
-    if(/\.gcode$/i.test(file.name))return [{name:file.name,stream:()=>file.stream()}];
+  // Read the ZIP directory once. Meshes stay compressed.
+  async function archive(file) {
     const bytes=async (start,end)=>new DataView(await file.slice(start,end).arrayBuffer());
     const tail=await bytes(Math.max(0,file.size-65557),file.size);
     let pos=tail.byteLength-22;
@@ -16,7 +15,7 @@ const Bambu=(()=>{
       if(u32(0)!==0x02014b50)break;
       const name=new TextDecoder().decode(new Uint8Array(directory.buffer,i+46,u16(28)));
       const offset=u32(42),compressed=u32(20),method=u16(10);
-      if(/\.gcode$/i.test(name))entries.push({name,async stream(){
+      if(/\.gcode$|(?:^|\/)(?:plate_\d+(?:_small)?|thumbnail)\.(?:png|jpe?g)$/i.test(name))entries.push({name,async stream(){
         const h=await bytes(offset,offset+30);
         if(h.getUint32(0,true)!==0x04034b50)throw Error('badfile');
         const from=offset+30+h.getUint16(26,true)+h.getUint16(28,true);
@@ -27,8 +26,44 @@ const Bambu=(()=>{
       }});
       i+=46+u16(28)+u16(30)+u16(32);
     }
-    if(!entries.length)throw Error('slice');
     return entries;
+  }
+  async function plates(file){
+    if(/\.gcode$/i.test(file.name))return [{name:file.name,stream:()=>file.stream()}];
+    const entries=await archive(file);
+    const codes=entries.filter(e=>/\.gcode$/i.test(e.name));
+    if(!codes.length)throw Error('slice');
+    for(const entry of codes){
+      const base=entry.name.slice(0,-6).toLowerCase();
+      const find=stem=>entries.find(e=>e.name.toLowerCase().replace(/\.(png|jpe?g)$/,'')===stem);
+      entry.preview=find(base)||find(base+'_small');
+      if(!entry.preview&&codes.length===1)entry.preview=find('metadata/thumbnail');
+    }
+    return codes;
+  }
+  async function previewBlob(entry){
+    const reader=(await entry.stream()).getReader();
+    const chunks=[];
+    let size=0;
+    try{
+      while(true){
+        const {value,done}=await reader.read();
+        if(done)break;
+        size+=value.length;
+        if(size>4*1024*1024)throw Error('photo');
+        chunks.push(value);
+      }
+    }finally{await reader.cancel()}
+    return new Blob(chunks,{type:/png$/i.test(entry.name)?'image/png':'image/jpeg'});
+  }
+  function embeddedPreview(text){
+    const blocks=[...text.matchAll(/^;\s*thumbnail(?:_JPG|_PNG)? begin (\d+)x(\d+)[^\n]*\n([\s\S]*?)^;\s*thumbnail(?:_JPG|_PNG)? end/gim)];
+    const block=blocks.sort((a,b)=>b[1]*b[2]-a[1]*a[2])[0];
+    if(!block)return;
+    try{
+      const binary=atob(block[3].replace(/[;\s]/g,''));
+      return new Blob([Uint8Array.from(binary,c=>c.charCodeAt(0))],{type:binary.charCodeAt(0)===255?'image/jpeg':'image/png'});
+    }catch{ /* A broken thumbnail must not prevent importing print data. */ }
   }
   function parse(text,tools) {
     const field=regex=>text.match(regex)?.[1]?.trim()||'';
@@ -75,8 +110,15 @@ const Bambu=(()=>{
         if(done)break;
       }
     }finally{await reader.cancel()}
+    if(!entry.preview)entry.embedded=embeddedPreview(head);
     return parse(head+'\n'+tail,tools);
   }
-  return {plates,read,parse};
+  async function cover(file){
+    if(/\.gcode$/i.test(file.name))return embeddedPreview(await file.slice(0,262144).text());
+    const pictures=(await archive(file)).filter(x=>!x.name.endsWith('.gcode'));
+    const entry=pictures.find(p=>/plate_\d+\.png$/i.test(p.name))||pictures[0];
+    if(entry)return previewBlob(entry);
+  }
+  return {plates,read,parse,previewBlob,embeddedPreview,cover};
 })();
 if(typeof module!=='undefined')module.exports=Bambu;
