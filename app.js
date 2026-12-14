@@ -32,8 +32,52 @@ function render(){
     ${btn('install',t('Установить','Instalēt'),'down','install')}</div>`;
   $('main').innerHTML=tab==='calc'?calculator():tab==='folder'?library():preferences();
   if(tab==='calc')update();
+  if(tab==='folder')Folder.show();
 }
 function navigate(id){tab=id;render();window.scrollTo(0,0)}
+function thumbnail(product,id=''){
+  const src=product.photo||Pictures.sketch(product.name);
+  const label=src?t('Увеличить изображение','Palielināt attēlu'):t('Добавить фото','Pievienot foto');
+  return `<button type="button" class="thumb ${src?'':'empty'}" data-action="picture" data-value="${id}" title="${label}" aria-label="${label} — ${escapeHTML(product.name)}">
+    ${src?`<img alt="" src="${src}" loading="lazy">`:icon('camera',22)+'<small>'+t('Фото','Foto')+'</small>'}
+  </button>`;
+}
+function pictureDialog(id){
+  const product=id?data.items.find(r=>r.id===id).item:item;
+  const src=product.photo||Pictures.sketch(product.name);
+  modal(escapeHTML(product.name)||t('Фото изделия','Izstrādājuma foto'),`
+    <div id="pictureView" data-id="${id}">
+      ${src?`<img class="enlarged" src="${src}" alt="${escapeHTML(product.name)}">`:''}
+      ${src&&!product.photo?'<p class="hint">'+t('Эскиз примера. Добавьте фото своего изделия.','Parauga skice. Pievienojiet sava izstrādājuma foto.')+'</p>':''}
+      <p class="hint">${t('Выберите фото или вставьте его через Ctrl+V.','Izvēlieties foto vai ielīmējiet ar Ctrl+V.')} JPG, PNG, WebP.</p>
+      ${btn('uploadPhoto',product.photo?t('Заменить фото','Mainīt foto'):t('Добавить фото','Pievienot foto'),'camera','primary',id)}
+      ${product.photo?btn('removePhoto',t('Удалить фото','Dzēst foto'),'trash','plain',id):''}
+    </div>`);
+}
+function setPicture(id,photo){
+  function change(original){
+    const updated={...original};
+    if(photo)updated.photo=photo;
+    else delete updated.photo;
+    return updated;
+  }
+  if(id){
+    // Change only the image. Keep the saved date and historical cost snapshot.
+    persist({...data,items:data.items.map(r=>r.id===id?{...r,item:change(r.item)}:r)});
+    if(editing===id)item=change(item);
+    if(beforePaste?.editing===id)beforePaste.item=change(beforePaste.item);
+  }else item=change(item);
+  if($('modal').open)$('modal').close();
+  const button=document.querySelector(`.thumb[data-value="${id}"]`);
+  if(button)button.outerHTML=thumbnail(id?data.items.find(r=>r.id===id).item:item,id);
+  toast(id?t('Изображение обновлено','Attēls atjaunināts'):t('Сохраните изделие, чтобы запомнить изменение.','Saglabājiet izstrādājumu, lai paturētu izmaiņas.'));
+}
+async function uploadPhoto(file,id){
+  const target=item;
+  const photo=await Pictures.compress(file);
+  if(id?$('pictureView')?.dataset.id!==id:target!==item||tab!=='calc')return;
+  setPicture(id,photo);
+}
 function calculator(){
   const {colors,changes,hours,min,count,labor,rate,pack}=item;
   const add=colors.length<4?btn('color',t('Добавить цвет','Pievienot krāsu'),'plus','plain orange'):'';
@@ -47,7 +91,7 @@ function calculator(){
     <div class="columns"><section class="panel parameters">
       ${heading('cube',t('Параметры печати','Drukas parametri'),btn('reset',editing?t('Новое изделие','Jauns izstrādājums'):t('Сбросить','Atiestatīt'),editing?'plus':'reset','plain muted'))}
       <div class="inputs">
-        <div class="pair">${input('name',t('Название изделия','Nosaukums'),item.name,'','text')}
+        <div class="pair identity">${thumbnail(item)}${input('name',t('Название изделия','Nosaukums'),item.name,'','text')}
         ${select('printer',t('Принтер','Printeris'),printers)}</div>
         <div>${colors.map((c,i)=>{
           const list=settings.spools.map(p=>option(p.id,p.brand+' '+p.type+' · '+money(p.price*1000/p.grams)+'/'+t('кг','kg'),c.id)).join('');
@@ -103,14 +147,17 @@ function update(){
 }
 function library(){
   const ru=t('Сохранённые изделия','Saglabātie izstrādājumi');
-  return `<div class="row title"><h1>${ru} <small>${data.items.length}</small></h1>
+  return `<div class="row title"><h1>${t('Изделия','Izstrādājumi')}</h1>
    <div class="actions">${btn('recalc',t('Пересчитать все','Pārrēķināt visus'),'reset')}${btn('reset',t('Новое изделие','Jauns izstrādājums'),'plus','primary')}</div></div>
+   <section id="workspace" class="panel"></section>
+   <h2 class="savedCount">${ru} <small>${data.items.length}</small></h2>
    <div class="row tools">${input('search','','','','text','placeholder="'+t('Найти изделие','Meklēt izstrādājumu')+'" aria-label="'+t('Поиск','Meklēt')+'"')}
-   <div class="actions">${btn('templates',t('Примеры Excel','Excel piemēri'),'folder')}${btn('exportCSV','CSV','down')}${btn('importCSV','CSV','up')}${btn('backup','JSON','down')}${btn('restore','JSON','up')}</div></div>
-   <section class="panel records">${data.items.map(r=>`<article><div><h3>${escapeHTML(r.item.name)}</h3><span class="hint">${new Date(r.date).toLocaleDateString(settings.lang==='ru'?'ru-RU':'lv-LV')} • ${t('Себестоимость','Pašizmaksa')} <b>${money(r.cost,r.currency)}</b></span></div>
+   <div class="actions">${btn('templates',t('Примеры','Piemēri'),'folder')}${btn('exportCSV','CSV','down')}${btn('importCSV','CSV','up')}${btn('backup','JSON','down')}${btn('restore','JSON','up')}</div></div>
+   ${data.items.length?`<p class="hint photoHelp">${t('Нажмите на картинку, чтобы увеличить её или добавить фото.','Nospiediet uz attēla, lai to palielinātu vai pievienotu foto.')}</p>`:''}
+   <section class="panel records">${data.items.map(r=>`<article><div class="product">${thumbnail(r.item,r.id)}<div><h3>${escapeHTML(r.item.name)}</h3><span class="hint">${new Date(r.date).toLocaleDateString(settings.lang==='ru'?'ru-RU':'lv-LV')} • ${t('Себестоимость','Pašizmaksa')} <b>${money(r.cost,r.currency)}</b></span></div></div>
     <div class="prices">${r.prices.map(p=>`<span>${escapeHTML(channelName(settings.channels.find(c=>c.id===p.id)))} <b>${money(p.price,r.currency)}</b></span>`).join('')}</div>
     <div class="actions">${btn('open',t('Открыть','Atvērt'),'edit','',r.id)}${square('copy',t('Скопировать','Kopēt'),'copy',r.id)}${square('delete',t('Удалить','Dzēst'),'trash',r.id)}</div></article>`).join('')||'<p>'+t('Пока нет изделий','Nav izstrādājumu')+'</p>'}</section>
-   <p class="hint">${t('Стрелка вниз сохраняет файл, вверх — загружает. CSV содержит список, JSON — изделия и настройки.','Lejupvērstā bulta saglabā failu, augšupvērstā to ielādē. CSV satur sarakstu, JSON arī iestatījumus.')}</p>`;
+   <p class="hint">${t('Стрелка вниз сохраняет файл, вверх — загружает. CSV содержит список, JSON — изделия, фото и настройки.','Lejupvērstā bulta saglabā failu, augšupvērstā to ielādē. CSV satur sarakstu, JSON arī foto un iestatījumus.')}</p>`;
 }
 const types=()=>({printers:t('Принтеры','Printeri'),spools:t('Пластики','Materiāli'),channels:t('Каналы продаж','Pārdošanas kanāli')});
 function preferences(){
@@ -192,12 +239,16 @@ function numeric(el){
 $('main').oninput=e=>{
   const el=e.target,k=el.id;
   if(k==='search'){
+    Folder.filter();
     for(const a of document.querySelectorAll('article'))a.hidden=!a.querySelector('h3').textContent.toLowerCase().includes(el.value.toLowerCase());
     return;
   }
   if(tab!=='calc'||el.tagName!=='INPUT')return;
   try{
-    if(k==='name')item.name=el.value;
+    if(k==='name'){
+      item.name=el.value;
+      document.querySelector('.identity .thumb').outerHTML=thumbnail(item);
+    }
     else if(k==='included')item.included=el.checked;
     else if(k.startsWith('custom')){
       const id=k.slice(6);
@@ -249,24 +300,31 @@ function choose(accept,callback){
   };
   input.click();
 }
-async function loadPlate(file,entry,pasted){
+async function loadPlate(file,entry,pasted,cover){
   toast(t('Читаю файл…','Nolasa failu…'));
   const {colors,...values}=await Bambu.read(entry);
   const mapped=mapColors(colors);
   const next={...item,...values,name:file.name.replace(/(?:\.gcode)?\.3mf$|\.gcode$/i,'').slice(0,250),
     colors:mapped,included:true,custom:{},count:1};
+  delete next.photo;
+  if(cover)next.photo=cover;
+  else if(entry.preview||entry.embedded){
+    try{
+      next.photo=await Pictures.compress(entry.preview?await Bambu.previewBlob(entry.preview):entry.embedded);
+    }catch{ /* Preview is optional. The print parameters are still usable. */ }
+  }
   Model.validateItem(next,settings);
   if(pasted)return insertValues(next,'');
   start(next);
   toast(t('Файл загружен. Проверьте пластик и число штук на столе.','Fails ielādēts. Pārbaudiet materiālu un vienību skaitu.'));
 }
-async function importBambu(file,pasted=false){
+async function importBambu(file,pasted=false,cover){
   const list=await Bambu.plates(file);
-  if(list.length===1)return loadPlate(file,list[0],pasted);
+  if(list.length===1)return loadPlate(file,list[0],pasted,cover);
   modal(t('Выберите стол','Izvēlieties platformu'),list.map((p,i)=>btn('plate',escapeHTML(p.name),'layers','',i)).join(''));
   $('modal').querySelectorAll('[data-action="plate"]').forEach((el,i)=>el.onclick=()=>{
     $('modal').close();
-    loadPlate(file,list[i],pasted).catch(report);
+    loadPlate(file,list[i],pasted,cover).catch(report);
   });
 }
 function mapColors(colors){
@@ -299,6 +357,7 @@ function pasteText(raw){
   const header=/^;\s*(?:total )?filament (?:weight|used)\s*\[g\]/im.test(raw);
   const parsed=header?Bambu.parse(raw,(raw.match(/^T\d{1,2}\b/gm)||[]).length):PrintPaste.parse(raw);
   const next={...item,count:1,changes:0,...parsed,colors:mapColors(parsed.colors),included:header||!!parsed.included};
+  if(header||parsed.name&&parsed.name!==item.name)delete next.photo;
   // An unnamed draft can still be priced and named later.
   Model.validateItem({...next,name:next.name.trim()||'…'},settings);
   insertValues(next,editing);
@@ -323,11 +382,18 @@ async function pasteButton(){
   pasteDialog();
 }
 document.addEventListener('paste',event=>{
-  if(tab!=='calc'||!item||!event.clipboardData)return;
+  if(!item||!event.clipboardData)return;
   const dialog=$('modal').open;
-  if(dialog&&!$('pasteBox'))return;
+  const view=dialog&&$('pictureView');
+  if(!view&&(tab!=='calc'||dialog&&!$('pasteBox')))return;
   const files=event.clipboardData.files;
   const text=event.clipboardData.getData('text/plain');
+  if(files.length===1&&files[0].type.startsWith('image/')&&(view||!text.trim())){
+    event.preventDefault();
+    uploadPhoto(files[0],view?view.dataset.id:'').catch(report);
+    return;
+  }
+  if(view)return;
   // Excel can attach an image of the range alongside the tab-separated text.
   if(files.length&&(!text.trim()||/[.](gcode|3mf)$/i.test(files[0].name))){
     event.preventDefault();
@@ -358,6 +424,9 @@ async function action(a,v){
   const saved=()=>data.items.find(r=>r.id===v);
   switch(a){
     case 'tab':navigate(v);break;
+    case 'picture':pictureDialog(v);break;
+    case 'uploadPhoto':choose('image/png,image/jpeg,image/webp',file=>uploadPhoto(file,v));break;
+    case 'removePhoto':setPicture(v,null);break;
     case 'close':$('modal').close();break;
     case 'reset':start(Model.blank());$('name').focus();break;
     case 'lang':
@@ -394,8 +463,13 @@ async function action(a,v){
       persist({...data,items:data.items.map(r=>Catalog.record(r.item,settings,r.id,r.date))});
       render();toast(t('Изделий пересчитано','Pārrēķināts')+' — '+data.items.length);break;
     case 'templates':
-      modal(t('Шаблоны из Excel','Excel veidnes'),Catalog.templates.map(([name],i)=>btn('template',escapeHTML(name),'cube','',i)).join(''));break;
-    case 'template':$('modal').close();start(Catalog.template(+v));break;
+      modal(t('Примеры изделий','Izstrādājumu piemēri'),'<p class="hint photoHelp">'+t('На картинках эскизы. Откройте пример и сохраните его, если он вам нужен.','Attēli ir skices. Atveriet piemēru un saglabājiet, ja nepieciešams.')+'</p>'+
+        [...Catalog.templates.map(([name])=>name),...examples.map(x=>x.name)].map((name,i)=>btn('template','<img class="sample" alt="" src="'+Pictures.sketch(name)+'">'+escapeHTML(name),'','',i)).join(''));break;
+    case 'template':$('modal').close();start(+v<Catalog.templates.length?Catalog.template(+v):copy(examples[+v-Catalog.templates.length]));break;
+    case 'connectFolder':await Folder.connect();break;
+    case 'refreshFolder':await Folder.refresh();break;
+    case 'disconnectFolder':await Folder.disconnect();break;
+    case 'folderItem':await Folder.open(+v);break;
     case 'exportCSV':download('3d-cena.csv',Catalog.csv(data,channelName),'text/csv;charset=utf-8');break;
     case 'importCSV':
       choose('.csv',async file=>{
@@ -410,7 +484,7 @@ async function action(a,v){
       choose('.json',async file=>{
         const next=Catalog.validate(JSON.parse(await file.text()));
         if(confirm(t('Заменить текущие изделия и настройки из копии','Aizstāt izstrādājumus un iestatījumus no kopijas')+' ('+next.items.length+')?')){
-          persist(next);editing='';beforePaste=null;item=Model.blank();navigate('folder');
+          persist({...next,separateExamples:true});editing='';beforePaste=null;item=Model.blank();navigate('folder');
         }
       });break;
     case 'bambu':choose('.3mf,.gcode',importBambu);break;
@@ -436,16 +510,23 @@ if('serviceWorker' in navigator&&location.protocol!=='file:'){
 }
 async function init(){
   settings=Model.defaults();
-  data={version:1,settings,items:[]};
+  data={version:1,settings,items:[],separateExamples:true};
   let stored;
   try{
     stored=localStorage.getItem(key);
     if(stored){
       data=Catalog.validate(JSON.parse(stored));
       settings=data.settings;
+      if(!data.separateExamples){
+        // Move only unchanged starter rows. Preserve all user edits and the original snapshots.
+        const defaults=new Set(examples.map(x=>JSON.stringify(x)));
+        const items=[],archivedExamples=[];
+        for(const row of data.items){
+          (defaults.delete(JSON.stringify(row.item))?archivedExamples:items).push(row);
+        }
+        persist({...data,items,archivedExamples,separateExamples:true});
+      }
     }else{
-      const text=location.protocol==='file:'?localExamples:await (await fetch('./examples.csv')).text();
-      data.items=Catalog.fromCSV(text,settings);
       persist(data);
     }
   }catch(err){
@@ -457,8 +538,11 @@ async function init(){
     report(err);
   }
   item={...Model.blank(t('Брелок','Atslēgu piekariņš')),colors:[{id:'pla',g:14}],min:27};
+  if(location.hash==='#models')tab='folder';
   render();
+  Folder.restore();
 }
 // file:// cannot fetch sibling CSV files. Keep only the input columns here.
 const localExamples="Код;Товар;;Материал;Вес_г;Время_ч;;;Упаковка_EUR;;;Розница_EUR;Опт_лавка_EUR\nW1-01;Фонтан «Слава русского оружия» 1912 (без орла, 2-цвет PETG);;PETG;72;3.2;;;0.6;;;24.0;14.0\nW1-02;Памятник МиГ-19 ДВВАИУ 1973 (2-цвет PETG);;PETG;88;3.8;;;0.6;;;26.0;15.0\nW1-03;Николаевские ворота с мостом (2-цвет PETG);;PETG;175;6.2;;;0.8;;;35.0;21.0\nW1-04;Крепостной собор (белый + чёрные купола PETG);;PETG;125;5.2;;;0.8;;;29.0;17.0\nW1-05;Историческая пушка на 3 камнях / Дворовая / На лафете;;PETG;55;2.2;;;0.4;;;16.0;9.5\nW1-06;Кирпичный столб 100 мм (2-цвет PETG);;PETG;60;2.4;;;0.4;;;15.0;9.0\nW1-07;Именной брелок-свисток (Meshy + клуб/турист);;PETG;12;0.4;;;0.15;;;5.0;2.8\nW1-08;Магнит-звезда «Dinaburga 1810» + QR-код;;PLA/PETG;14;0.45;;;0.25;;;4.5;2.5\nW2-01;Гермобокс с резьбой под спички/18650/аптечку (PETG);;PETG;42;1.5;;;0.3;;;12.0;7.0\nW2-02;Органайзер патронов / рыболовных снастей (PETG);;PETG;68;2.3;;;0.4;;;16.0;9.5\nW2-03;Кронштейн/клипса для фотоловушки или фонаря (PETG);;PETG;48;1.7;;;0.3;;;13.0;7.5\nW2-04;Набор для леса: свисток + катушка паракорда + 2 клипсы;;PETG;38;1.3;;;0.35;;;11.0;6.5\nW3-01;Тейлайт-ночник (Собор / Ворота / Капонир под LED);;PLA+;85;3.5;;;0.75;;;22.0;13.0\nW3-02;Настенный держатель хоккейных клюшек / коньков (PETG);;PETG;95;3.2;;;0.4;;;18.0;11.0\nW3-03;Сушилка для боксёрских перчаток (с лого клуба);;PETG;110;3.6;;;0.5;;;19.0;12.0\nW3-04;Медаль/кубок с логотипом для турниров (под заказ);;PLA/PETG;35;1.4;;;0.25;;;8.0;5.5\nW3-05;Набор 12 знаков Зодиака / Символ года (праздники);;PLA/PETG;45;1.8;;;0.4;;;12.0;7.0";
+const examples=Catalog.fromCSV(localExamples,Model.defaults()).map(r=>r.item);
 init();

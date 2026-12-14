@@ -1,8 +1,8 @@
 'use strict';
 const prefix='3d-cena-'+self.registration.scope+'-';
-const cacheName=prefix+'v2';
+const cacheName=prefix+'v3';
 const assets=['./','./index.html','./style.css','./ui.js','./model.js','./data.js','./app.js','./bambu.js',
-  './paste.js','./logo.svg','./layers.svg','./icon-192.png','./icon-512.png','./manifest.webmanifest','./examples.csv'];
+  './paste.js','./pictures.js','./folder.js','./mesh.js','./logo.svg','./layers.svg','./icon-192.png','./icon-512.png','./manifest.webmanifest','./examples.csv'];
 self.addEventListener('install',event=>event.waitUntil((async()=>{
   const cache=await caches.open(cacheName);
   await cache.addAll(assets.map(path=>new Request(path,{cache:'reload'})));
