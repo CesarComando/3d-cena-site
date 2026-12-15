@@ -247,6 +247,8 @@ dialog .primary{width:100%}
 kbd{font-family:inherit;font-size:12px;border:1px solid #ffcbb9;padding:2px 6px;border-radius:5px;background:white;white-space:nowrap}
 .pasteNote{margin:-6px 0 16px;padding:8px 16px;background:#e3f5ef;color:#185e4d;border-radius:12px;font-size:14px}
 .pasteNote .plain{flex-shrink:0}
+.pasteNote span{overflow-wrap:anywhere;line-height:1.55}
+.model .summary{font-size:13px;font-weight:600;color:#167260}
 #pasteBox{width:100%;margin:16px 0;border-radius:10px;border:1px solid #d9dce2;font:inherit;color:inherit;padding:12px;resize:vertical;outline-color:var(--accent)}
 @media(max-width:1100px){.entry{gap:7px}.title .entry button{padding-inline:10px}}
 @media(max-width:600px){

@@ -15,7 +15,7 @@ const Bambu=(()=>{
       if(u32(0)!==0x02014b50)break;
       const name=new TextDecoder().decode(new Uint8Array(directory.buffer,i+46,u16(28)));
       const offset=u32(42),compressed=u32(20),method=u16(10);
-      if(/\.gcode$|(?:^|\/)(?:plate_\d+(?:_small)?|thumbnail)\.(?:png|jpe?g)$/i.test(name))entries.push({name,async stream(){
+      if(/\.gcode$|(?:^|\/)(?:plate_\d+(?:_small)?|thumbnail)\.(?:png|jpe?g)$|^Metadata\/(?:model|project)_settings\.config$/i.test(name))entries.push({name,async stream(){
         const h=await bytes(offset,offset+30);
         if(h.getUint32(0,true)!==0x04034b50)throw Error('badfile');
         const from=offset+30+h.getUint16(26,true)+h.getUint16(28,true);
@@ -32,7 +32,25 @@ const Bambu=(()=>{
     if(/\.gcode$/i.test(file.name))return [{name:file.name,stream:()=>file.stream()}];
     const entries=await archive(file);
     const codes=entries.filter(e=>/\.gcode$/i.test(e.name));
-    if(!codes.length)throw Error('slice');
+    if(!codes.length){
+      const readConfig=async name=>{
+        const entry=entries.find(e=>e.name.toLowerCase()==='metadata/'+name+'_settings.config');
+        return entry?(await previewBlob(entry)).text():'';
+      };
+      const model=await readConfig('model');
+      const project=JSON.parse(await readConfig('project')||'{}');
+      const tables=[...model.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/gi)];
+      if(!tables.length)tables.push(['','']);
+      return tables.map(([,xml],i)=>{
+        const id=xml.match(/key="plater_id"\s+value="(\d+)"/)?.[1]||i+1;
+        const count=xml.match(/<model_instance\b/g)?.length;
+        const colors=Array.from({length:Math.min(4,project.filament_type?.length||1)},(_,n)=>
+          material(project,n,0));
+        return {name:'plate_'+id,preview:entries.find(e=>e.name.toLowerCase()==='metadata/plate_'+id+'.png')||
+          entries.find(e=>/thumbnail\.(png|jpe?g)$/i.test(e.name)),
+          draft:{printerName:project.printer_model||project.printer_settings_id,count,colors,hours:0,min:0,changes:0}};
+      });
+    }
     for(const entry of codes){
       const base=entry.name.slice(0,-6).toLowerCase();
       const find=stem=>entries.find(e=>e.name.toLowerCase().replace(/\.(png|jpe?g)$/,'')===stem);
@@ -65,19 +83,28 @@ const Bambu=(()=>{
       return new Blob([Uint8Array.from(binary,c=>c.charCodeAt(0))],{type:binary.charCodeAt(0)===255?'image/jpeg':'image/png'});
     }catch{ /* A broken thumbnail must not prevent importing print data. */ }
   }
-  function parse(text,tools) {
+  function material(profile,index,g){
+    const value=k=>String(profile[k]?.[index]||'').replace(/^"|"$/g,'').slice(0,200);
+    const type=value('filament_type'),vendor=value('filament_vendor'),label=value('filament_settings_id');
+    const hex=value('filament_colour').slice(0,7);
+    return {g,type,vendor,label,...(/^#[0-9a-f]{6}$/i.test(hex)?{hex}:{})};
+  }
+  function parse(text,tools=0) {
     const field=regex=>text.match(regex)?.[1]?.trim()||'';
     const list=regex=>field(regex).split(/[,;]/).map(v=>v.trim());
     const weights=list(/^;\s*(?:total )?filament (?:weight|used)\s*\[g\]\s*[:=]\s*([0-9.,; \t]+)/im);
     const slots=list(/^;\s*filament\s*:\s*([\d, ]+)/im);
-    const types=list(/^;\s*filament_type\s*=\s*(.+)$/im);
-    const palette=list(/^;\s*filament_colou?r\s*=\s*(.+)$/im);
+    const profile={
+      filament_type:list(/^;\s*filament_type\s*=\s*(.+)$/im),
+      filament_colour:list(/^;\s*filament_colou?r\s*=\s*(.+)$/im),
+      filament_vendor:list(/^;\s*filament_vendor\s*=\s*(.+)$/im),
+      filament_settings_id:list(/^;\s*filament_settings_id\s*=\s*(.+)$/im)
+    };
     const colors=[];
     weights.forEach((v,i)=>{
       if(+v>0){
         const index=(+slots[i]||i+1)-1;
-        const hex=palette[index]?.slice(0,7);
-        colors.push({g:+v,type:types[index]||'',...(/^#[0-9a-f]{6}$/i.test(hex)?{hex}:{})});
+        colors.push(material(profile,index,+v));
       }
     });
     if(colors.length>4)throw Error('tooMany');
@@ -92,7 +119,10 @@ const Bambu=(()=>{
     const swaps=field(/^;\s*(?:total )?(?:filament changes?|filament_change_times|tool ?changes?|number of tool changes)\s*[:=]\s*(\d+)/im);
     // Bambu Studio's multi-material counter includes the first tool selection.
     const changes=swaps!==''?Number(swaps):colors.length===1?0:Math.max(0,tools-(/BambuStudio/i.test(text)?0:1));
-    return {hours:Math.floor(seconds/3600),min:+((seconds%3600)/60).toFixed(4),changes,colors};
+    const ids=list(/^;\s*model label id\s*[:=]\s*([\d,; \t]+)/im).filter(Boolean);
+    const count=ids.length||undefined;
+    const printerName=field(/^;\s*printer_model\s*=\s*(.+)$/im)||field(/^;\s*printer_settings_id\s*=\s*(.+)$/im);
+    return {hours:Math.floor(seconds/3600),min:+((seconds%3600)/60).toFixed(4),changes,colors,count,printerName};
   }
   async function read(entry) {
     const reader=(await entry.stream()).pipeThrough(new TextDecoderStream()).getReader();
@@ -115,7 +145,7 @@ const Bambu=(()=>{
   }
   async function cover(file){
     if(/\.gcode$/i.test(file.name))return embeddedPreview(await file.slice(0,262144).text());
-    const pictures=(await archive(file)).filter(x=>!x.name.endsWith('.gcode'));
+    const pictures=(await archive(file)).filter(x=>/\.(png|jpe?g)$/i.test(x.name));
     const entry=pictures.find(p=>/plate_\d+\.png$/i.test(p.name))||pictures[0];
     if(entry)return previewBlob(entry);
   }

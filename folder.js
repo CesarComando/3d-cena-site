@@ -14,7 +14,9 @@ const Folder=(()=>{
         const db=req.result;
         const tx=db.transaction('selection',action==='get'?'readonly':'readwrite');
         const store=tx.objectStore('selection');
-        const op=action==='put'?store.put(value,'folder'):store[action]('folder');
+        let op;
+        try{op=action==='put'?store.put(value,'folder'):store[action]('folder')}
+        catch(error){db.close();reject(error);return}
         tx.oncomplete=()=>{db.close();resolve(op.result)};
         tx.onabort=()=>{db.close();reject(tx.error)};
       };
@@ -58,6 +60,7 @@ const Folder=(()=>{
     }
   }
   async function disconnect(){
+    linked=null;
     generation++;directory=null;temporary='';rows=[];state='off';draw();
     try{await handleStore('delete')}catch{ /* No persistent storage available. */ }
   }
@@ -76,7 +79,16 @@ const Folder=(()=>{
         if(entry.kind!=='file'||!extension(entry)||entry.name.startsWith('.'))continue;
         try{files.push(await entry.getFile())}catch(err){if(err.name!=='NotFoundError')throw err}
       }
-      if(token===generation)reconcile(files);
+      const results=new Map();
+      for(const file of files){
+        if(!['3mf','stl'].includes(extension(file)))continue;
+        const result=await resultFor(file);
+        if(result)results.set(file,result);
+      }
+      if(token===generation){
+        reconcile(files,results);
+        await updateLinked();
+      }
     }catch(err){
       if(token===generation){
         state=err.name==='NotAllowedError'?'permission':'missing';
@@ -84,7 +96,43 @@ const Folder=(()=>{
       }
     }finally{scanning=false}
   }
-  function reconcile(files){
+  async function resultFor(file){
+    if(!directory||state!=='ready'||!['3mf','stl'].includes(extension(file)))return;
+    try{
+      const summaries=await directory.getDirectoryHandle('Расчёты 3D');
+      const handle=await summaries.getFileHandle(file.name+'.json');
+      const summary=await handle.getFile();
+      if(summary.size>2e6)return;
+      const result=JSON.parse(await summary.text());
+      if(result.version!=='3d-cena-1'||result.source!==file.name||result.size!==file.size||
+          !Number.isSafeInteger(result.modified)||Math.abs(result.modified-file.lastModified)>1)return;
+      if(result.status==='ready'&&(!Array.isArray(result.flags)||!Array.isArray(result.plates)||
+        !result.plates.length||result.plates.length>100||!result.plates.every(p=>
+          /^plate_\d+$/.test(p.name)&&typeof p.header==='string'&&p.header.length<65536&&
+          Number.isSafeInteger(p.tools)&&p.tools>=0)))return;
+      return result;
+    }catch{ /* The local helper is optional. */ }
+  }
+  async function updateLinked(){
+    if(tab!=='calc'||!linked||$('modal').open)return;
+    const row=rows.find(r=>r.files[0].name===linked.name);
+    if(!row||row.signature===linked.signature||row===linked.pending)return;
+    const file=row.files[0];
+    if(!linked.signature){
+      if(file.size!==linked.size||file.lastModified!==linked.time)return;
+      if(linked.status===row.result?.status){linked.signature=row.signature;return}
+    }
+    if(linked.dirty){
+      linked.pending=row;
+      $('newSource')?.removeAttribute('hidden');
+      return;
+    }
+    const link=linked;
+    await (row.pending??=preview(row));
+    if(link!==linked||tab!=='calc')return;
+    try{await importBambu(file,{row,auto:true,link})}catch(err){report(err)}
+  }
+  function reconcile(files,results=new Map()){
     const groups=new Map();
     for(const file of files){
       const name=file.name.slice(0,-extension(file).length-1);
@@ -95,12 +143,24 @@ const Folder=(()=>{
     const previous=new Map(rows.map(r=>[r.signature,r]));
     const next=[...groups.values()].map(group=>{
       group.files.sort((a,b)=>types.indexOf(extension(a))-types.indexOf(extension(b)));
-      const signature=JSON.stringify(group.files.map(f=>[f.name,f.lastModified,f.size]));
+      const result=results.get(group.files[0]);
+      const signature=JSON.stringify([group.files.map(f=>[f.name,f.lastModified,f.size]),result]);
       const modified=Math.max(...group.files.map(f=>f.lastModified));
-      return previous.get(signature)||{...group,signature,modified};
+      return previous.get(signature)||{...group,signature,modified,result};
     }).sort((a,b)=>b.modified-a.modified||a.name.localeCompare(b.name));
     if(state==='ready'&&rows.length===next.length&&rows.every((r,i)=>r===next[i]))return;
     rows=next;draw();queue();
+  }
+  function summary(result){
+    if(result?.status==='working')return t('Идёт нарезка…','Sagriež…');
+    if(result?.status==='error')return t('Проверьте в Bambu Studio','Pārbaudiet Bambu Studio');
+    if(result?.status!=='ready')return '';
+    if(result.plates.length>1)return result.plates.length+t(' столов',' platformas');
+    try{
+      const {header,tools}=result.plates[0];
+      const {hours,min,colors}=Bambu.parse(header,tools);
+      return num(colors.reduce((s,c)=>s+c.g,0))+t(' г · ',' g · ')+hours+t(' ч ',' h ')+Math.floor(min)+t(' мин',' min');
+    }catch{return t('Проверьте файл','Pārbaudiet failu')}
   }
   function draw(){
     const area=$('workspace');
@@ -124,6 +184,15 @@ const Folder=(()=>{
       ${state!=='off'?square('disconnectFolder',t('Отключить папку','Atvienot mapi'),'close'):''}</div></div>
       ${rows.length?`<div class="models">${rows.map((r,i)=>btn('folderItem',`<span class="cover">${r.photo?'<img alt="" src="'+r.photo+'">':icon('cube',38)}</span><strong>${escapeHTML(r.name)}</strong><small>${r.files.map(f=>extension(f).toUpperCase()).join(' + ')}</small>`,'','model',i)).join('')}</div>`:
         '<p class="folderTypes">'+t('Положите сюда STL, 3MF, G-code, фото или видео. Для обложки дайте фото и модели одинаковое имя.','Pievienojiet STL, 3MF, G-code, foto vai video. Vākam piešķiriet foto un modelim vienādu nosaukumu.')+'</p>'}`;
+    area.querySelectorAll('.model').forEach((el,i)=>{
+      const info=summary(rows[i].result);
+      if(info){
+        const label=document.createElement('span');
+        label.className='summary';
+        label.textContent=info;
+        el.append(label);
+      }
+    });
     filter();
   }
   function filter(){
@@ -171,6 +240,13 @@ const Folder=(()=>{
         break;
       }catch{ /* A broken image should not hide the rest of the folder. */ }
     }
+    if(!r.photo&&r.result?.preview){
+      try{
+        const bytes=Uint8Array.from(atob(r.result.preview),c=>c.charCodeAt(0));
+        r.photo=await Pictures.compress(new Blob([bytes],{type:'image/jpeg'}));
+        r.external=true;
+      }catch{ /* Ignore an invalid optional preview. */ }
+    }
     r.done=true;
     const el=$('workspace')?.querySelectorAll('.cover')[rows.indexOf(r)];
     if(el&&r.photo)el.innerHTML='<img alt="" src="'+r.photo+'">';
@@ -190,18 +266,15 @@ const Folder=(()=>{
     await (row.pending??=preview(row));
     if(!rows.includes(row)||tab!=='folder')return;
     const file=row.files[0];
-    if(/3mf|gcode/.test(extension(file))){
-      try{return await importBambu(file,false,row.external?row.photo:null)}
-      catch(err){if(!['slice','noWeight','tooMany'].includes(err.message))throw err}
-    }
+    if(isModel(file))return importBambu(file,{row});
     const draft=Model.blank(row.name.slice(0,250));
     if(row.photo)draft.photo=row.photo;
     start(draft);
     toast(t('Введите вес и время печати или вставьте их через Ctrl+V.','Ievadiet svaru un drukas laiku vai ielīmējiet ar Ctrl+V.'));
   }
-  function tick(){if(!document.hidden&&tab==='folder'&&state==='ready')refresh()}
+  function tick(){if(!document.hidden&&(tab==='folder'||tab==='calc'&&linked)&&state==='ready')refresh()}
   setInterval(tick,5000);
   document.addEventListener('visibilitychange',tick);
   window.addEventListener('focus',tick);
-  return {connect,disconnect,restore,show,refresh,filter,open};
+  return {connect,disconnect,restore,show,refresh,filter,open,mesh,resultFor};
 })();
