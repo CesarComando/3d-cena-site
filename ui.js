@@ -45,7 +45,7 @@ const heading=(ico,title,action='')=>`<div class="row heading"><h2>${icon(ico,22
 const errorMessages=()=>({
   photo:t('Не удалось открыть изображение. Выберите JPG, PNG или WebP.','Attēlu nevar atvērt. Izvēlieties JPG, PNG vai WebP.'),
   paste:t('Не удалось определить вес и время. Пример для вставки — 193 г, 10 ч 44 мин, 12 шт, 21 смена.','Neizdevās noteikt svaru un laiku. Piemērs — 193 g, 10 h 44 min, 12 gab., 21 maiņa.'),
-  pasteFile:t('Вставьте один файл .gcode.3mf, .gcode или текст с весом и временем.','Ielīmējiet vienu .gcode.3mf, .gcode failu vai tekstu ar svaru un laiku.'),
+  pasteFile:t('Вставьте один файл 3MF, G-code, STL или текст с весом и временем.','Ielīmējiet vienu 3MF, G-code, STL failu vai tekstu ar svaru un laiku.'),
   slice:t('Сначала нарежьте модель в Bambu Studio и экспортируйте нарезанный файл','Vispirms sagrieziet modeli Bambu Studio un eksportējiet sagriezto failu.'),
   noWeight:t('В файле нет веса. Проверьте плотность пластика в Bambu Studio и повторите нарезку.','Failā nav svara. Pārbaudiet materiāla blīvumu un sagrieziet modeli vēlreiz.'),
   tooMany:t('На столе больше четырёх цветов. Выберите другой стол.','Uz platformas ir vairāk nekā četras krāsas. Izvēlieties citu platformu.'),
